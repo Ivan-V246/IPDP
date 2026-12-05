@@ -1,0 +1,47 @@
+{
+  "features": [
+    "hu1",
+    "hu2",
+    "hu3",
+    "hu4",
+    "hu5",
+    "hu6",
+    "hu7",
+    "hu8",
+    "euler",
+    "compactness",
+    "eccentricity",
+    "elongation",
+    "solidity",
+    "area",
+    "perimeter"
+  ],
+  "train_bits": 8,
+  "models": {
+    "kmeans": {
+      "params": {
+        "clf__n_clusters": 30
+      },
+      "f1_cv": 0.9503,
+      "test_accuracy": 0.8989,
+      "test_f1": 0.885
+    },
+    "knn": {
+      "params": {
+        "clf__n_neighbors": 5
+      },
+      "f1_cv": 0.9714,
+      "test_accuracy": 0.9356,
+      "test_f1": 0.9229
+    },
+    "svm": {
+      "params": {
+        "clf__C": 1,
+        "clf__kernel": "linear"
+      },
+      "f1_cv": 0.9933,
+      "test_accuracy": 0.977,
+      "test_f1": 0.9729
+    }
+  }
+}

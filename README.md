@@ -1,171 +1,101 @@
-# Arquitetura do sistema
+# Inspeção de Peças com Câmera Barata
 
-Este documento explica **como o sistema funciona como um todo**: as duas estratégias de transmissão, o caminho dos dados da câmera até a classificação e as decisões de projeto que amarram a placa ao servidor.
+Trabalho final de **Processamento Digital de Imagens** (UFPI): uma estação de inspeção em que as peças passam por baixo de uma ESP32-CAM e um computador diz o que cada uma é, usando só métodos clássicos de PDI (segmentação, compressão, momentos invariantes e descritores de forma).
 
-## Sumário
-
-1. [Visão geral](#1-visão-geral)
-2. [As duas estratégias: E1 e E2](#2-as-duas-estratégias-e1-e-e2)
-3. [Caminho dos dados](#3-caminho-dos-dados)
-4. [A segmentação é idêntica na placa e no servidor](#4-a-segmentação-é-idêntica-na-placa-e-no-servidor)
-5. [Compressão GI](#5-compressão-gi)
-6. [Descritores e classificação](#6-descritores-e-classificação)
-7. [Medição de tempos e tamanhos](#7-medição-de-tempos-e-tamanhos)
-8. [Mapa dos módulos](#8-mapa-dos-módulos)
+**Autores:** Gleidson Luan Sena Alves e Ivan Vitor Dias de Oliveira
 
 ---
 
-## 1. Visão geral
+## A ideia
 
-O sistema simula uma estação de inspeção em linha de produção. Uma **ESP32-CAM** (borda) fotografa as peças sobre a esteira e um **computador** (servidor) identifica cada uma entre cinco classes: parafuso, porca, sensor ultrassônico, servo e motor DC.
+A ESP32-CAM é barata, mas tem pouca memória e pouco processamento. Por isso, o trabalho é dividido entre a placa e o computador, e a pergunta do projeto é: **o que vale a pena mandar pela rede?**
 
-A pergunta central do projeto é **o que a borda deve enviar pela rede**. Por isso o sistema implementa duas estratégias, que dividem o trabalho de formas diferentes entre placa e servidor, e mede o custo de cada uma.
+| Estratégia | A ESP32 faz... | E envia... | O computador faz... |
+| --- | --- | --- | --- |
+| **E1 · imagem inteira** | captura e comprime | a imagem (compressão GI ou JPEG) | descomprime, segmenta, descreve e classifica |
+| **E2 · só a máscara** | captura, **segmenta** e comprime | a máscara binária (compressão GI) | descomprime, descreve e classifica |
 
-```mermaid
-flowchart LR
-    subgraph Borda["ESP32-CAM (borda)"]
-        CAM[Câmera OV2640<br/>tons de cinza] --> ROI[Recorte da ROI]
-    end
-    subgraph Servidor["Computador (servidor)"]
-        DEC[Descompressão] --> CLS[Descritores<br/>+ classificador]
-    end
-    ROI -- "Wi-Fi / HTTP" --> DEC
-```
+A segmentação é a mesma conta, em aritmética inteira, na placa (C++) e no servidor (Python). Assim, a única diferença entre E1 e E2 é **onde** a segmentação acontece e **o que** atravessa a rede.
 
-## 2. As duas estratégias: E1 e E2
+## Classes
 
-| | **E1: imagem inteira** | **E2: máscara binária** |
+`parafuso` · `arruela` · `antena` (RF) · `sensor_ultrassonico` (HC-SR04) · `motor_passo` (28BYJ-48) · `joelho` (de cano)
+
+## O que tem de PDI
+
+| Tema (Gonzalez e Woods) | Implementação |
+| --- | --- |
+| **Segmentação** | gaussiano binomial separável, limiar de Otsu, abertura e fechamento, subtração de fundo ou **distância à cor do fundo em YCbCr** (fundo de qualquer cor) |
+| **Compressão** | **GI**, escrita pelo grupo: quantização + RLE + Huffman canônico. Na E1 em cor, um pacote GI por canal (contêiner GC) |
+| **Representação e descrição** | componentes conexos, 7 invariantes de Hu + I8 de Flusser, número de Euler, compacidade, excentricidade, alongamento, solidez, área e perímetro |
+| **Classificação** | k-means, com treino e teste separados por peça física |
+
+## Resultado principal
+
+Nas 283 fotos de teste, com o k-means:
+
+| Estratégia | Bytes por imagem | Acurácia |
 | --- | --- | --- |
-| A placa faz | captura + compressão GI da imagem em cinza | captura + segmentação + compressão GI da máscara |
-| A placa envia | imagem em cinza comprimida (1 a 8 bits por pixel) | máscara 0/1 comprimida (sem perdas) |
-| O servidor faz | descompressão + segmentação + descritores + classificação | descompressão + descritores + classificação |
-| Tamanho típico | dezenas a centenas de KB (depende dos bits) | da ordem de 1 KB |
-| Custo na placa | baixo (só comprime) | maior (segmenta e comprime) |
-| Perdas | com menos de 8 bits, a imagem é quantizada | nenhuma: a máscara chega exata |
+| E1 · GI 8 bits (sem perdas) | ~109 KB | 0,869 |
+| E1 · GI 4 bits | ~46 KB | 0,763 |
+| E1 · JPEG qualidade 10 | ~4,4 KB | 0,753 |
+| **E2 · máscara GI** | **~0,9 KB** | **0,869** |
 
-Para comparação, a E1 também pode usar **JPEG** (`/e1?codec=jpeg`) e a E2 pode ser enviada **sem compressão** (`/e2?fmt=bits`).
+A E2 manda cerca de **118 vezes menos** dados que a imagem sem perdas, **com a mesma acurácia**. Uma máscara binária tem poucas corridas longas, o melhor caso para RLE + Huffman. A discussão completa está no relatório.
 
-## 3. Caminho dos dados
-
-```mermaid
-flowchart TB
-    A[Câmera: quadro em cinza] --> B[Recorte da ROI<br/>get_roi]
-    B -->|E1| C1[gi_encode da imagem<br/>bits = 1..8]
-    B -->|E2| D1[Segmentação<br/>threshold_otsu]
-    D1 --> D2[gi_encode da máscara<br/>bits = 8]
-    C1 -->|HTTP /e1| E1[gi_decoder.decode_image]
-    D2 -->|HTTP /e2| E2[gi_decoder.decode_mask]
-    E1 --> F[image_process.segment]
-    F --> G[image_process.process_mask<br/>componentes + descritores]
-    E2 --> G
-    G --> H[Classificador<br/>k-means / k-NN / SVM]
-    H --> I[Classes de cada peça]
-```
-
-A placa é **passiva**: ela fica esperando pedidos HTTP. É o servidor que pede cada quadro, o que permite medir a latência de ida e volta sem sincronizar relógios.
-
-## 4. A segmentação é idêntica na placa e no servidor
-
-Na E2, a máscara é feita **na ESP32**. Na E1 e no treinamento, ela é feita **no servidor** (`image_process.py`). O modelo é treinado com máscaras do servidor, então, se as duas segmentações fossem diferentes, a E2 seria testada com um tipo de máscara que o modelo nunca viu.
-
-Por isso a segmentação foi escrita **duas vezes, com exatamente as mesmas contas**:
-
-| Etapa | ESP32 (`image_process.h`) | Servidor (`image_process.py`) |
-| --- | --- | --- |
-| 1. Diferença com o fundo (se houver) | `abs(gray - background)` | `np.abs(g - background)` |
-| 2. Gaussiano K×K binomial, inteiro | `gaussian_blur()` | `gaussian_blur()` |
-| 3. Limiar de Otsu | `otsu()` | `otsu()` |
-| 4. Abertura K×K | `erode()` + `dilate()` | `erode()` + `dilate()` |
-| 5. Fechamento K×K | `dilate()` + `erode()` | `dilate()` + `erode()` |
-
-Detalhes que garantem o resultado bit a bit igual:
-
-- o gaussiano usa o **kernel binomial** (linhas do triângulo de Pascal: [1 2 1], [1 4 6 4 1], ...) em aritmética inteira, com uma única divisão arredondada no final;
-- a borda da imagem é **refletida sem repetir o pixel da borda** (`BORDER_REFLECT_101` do OpenCV, `reflect` do NumPy);
-- o Otsu percorre o histograma na mesma ordem e desempata do mesmo jeito (fica com o primeiro máximo);
-- na morfologia, pixels fora da imagem são ignorados.
-
-As constantes que controlam a segmentação precisam ser **iguais nos dois lados**:
-
-| Firmware (`image_process.h`) | Servidor (`config.py`) | Função |
-| --- | --- | --- |
-| `OBJ_CLARO` | `BRIGHT_OBJECT` | sem fundo: a peça é mais clara que o fundo? |
-| `GAUSS_K` | `GAUSS_K` | tamanho do gaussiano (1 desliga, 3, 5, 7 ou 9) |
-| `OPEN_K` | `OPEN_K` | tamanho da abertura (0 ou 1 desliga) |
-| `CLOSE_K` | `CLOSE_K` | tamanho do fechamento (0 ou 1 desliga) |
-
-O `parity_test.py` confere isso na prática: pede à placa a imagem e a máscara **do mesmo quadro**, segmenta a imagem em Python e compara pixel a pixel. O esperado é zero pixels diferentes.
-
-## 5. Compressão GI
-
-O formato GI, implementado pelo grupo, combina **RLE** (codificação por comprimento de corrida) e **Huffman canônico**:
-
-1. cada pixel é quantizado mantendo os `bits` bits mais significativos (8 = sem perdas);
-2. a imagem vira uma sequência de corridas (comprimento, valor), com corridas de até 255 pixels;
-3. comprimentos e valores ganham, cada um, uma tabela de Huffman própria;
-4. o pacote leva só os **tamanhos** dos códigos; os códigos em si são reconstruídos pela regra canônica.
-
-A compressão roda na **ESP32** (`rle_huff.cpp`) e a descompressão no **servidor**, em Python (`gi_decoder.py`). Detalhes do formato em [COMPRESSAO.md](COMPRESSAO.md).
-
-Uma máscara binária é quase toda feita de longas sequências de zeros, o caso ideal para o RLE. Por isso a E2 comprimida fica dezenas de vezes menor que a máscara crua (1 bit por pixel).
-
-## 6. Descritores e classificação
-
-Para cada peça segmentada, o servidor recorta a máscara e calcula 15 descritores em três grupos:
-
-| Grupo | Descritores | Por que ajudam |
-| --- | --- | --- |
-| `hu` | I1 a I8 (Hu + Flusser), com log | invariantes a translação, rotação e escala; descrevem a forma |
-| `shape` | número de Euler, compacidade, excentricidade, alongamento, solidez | o número de Euler conta os furos: parafuso 1, porca 0, servo −1, sensor −3 |
-| `size` | área, perímetro | com a câmera fixa, separam peças pequenas das grandes |
-
-Os momentos são calculados sobre a **máscara binária**, não sobre a imagem em cinza: assim descrevem a forma da peça, e não reflexos ou variações de iluminação. A teoria está em [readme_moments.md](readme_moments.md).
-
-O classificador principal é o **k-means supervisionado** (`KMeansClassifier`): o k-means agrupa os dados sem olhar os rótulos e cada grupo recebe a classe mais comum entre seus membros. Como uma classe pode formar vários grupos (o motor visto por faces diferentes, por exemplo), usa-se mais grupos que classes. Para comparação, o treinamento também avalia **k-NN** e **SVM**. A teoria do k-means está em [readme_kmeans.md](readme_kmeans.md).
-
-## 7. Medição de tempos e tamanhos
-
-Cada resposta da placa traz cabeçalhos com os tempos medidos nela, e o servidor mede o restante:
+## Como o repositório está organizado
 
 ```
- servidor pede o quadro                                             servidor recebe
-        |<------------------------ t_request_ms ------------------------->|
-        |  t_capture_ms  |   t_edge_ms   |          t_network_ms          |
-        |  captura + ROI | compressão    |   (rede, ida e volta)          |
-        |                | (E2: + segm.) |                                |
-
- depois, no servidor:  t_decompress_ms -> t_segment_ms (só E1) -> t_descriptors_ms -> t_classify_ms
+IPDP/
+├── src/
+│   ├── edger/inspect_objectos/   firmware da ESP32-CAM (Arduino): captura, segmentação, compressão, HTTP
+│   ├── enconding/                compressão GI original (C++) e decodificador de referência (decod.py)
+│   ├── server/                   Python: captura do dataset, treino e classificação
+│   └── data/                     dataset (criado pela captura): fotos, metadata.csv, sessões
+├── docs/                         documentação de cada módulo
+├── 3d_models/                    suporte da câmera para a esteira (STL)
+├── report/                       relatório (LaTeX, modelo SBC)
+└── requirements.txt
 ```
 
-- `t_request_ms`: ida e volta do pedido HTTP, medida no servidor;
-- `t_network_ms` = `t_request_ms` − `t_capture_ms` − `t_edge_ms` (estimativa do tempo de rede);
-- `t_server_ms`: descompressão + segmentação + descritores + classificação;
-- `t_total_ms` = `t_request_ms` + `t_server_ms`.
+## Começo rápido
 
-Os tamanhos registrados são `bytes_received` (o que trafegou), `raw_bytes` (o tamanho sem compressão) e `compression_ratio` (a razão entre os dois).
-
-## 8. Mapa dos módulos
-
+```bash
+pip install -r requirements.txt
 ```
-src/
-├── edger/inspect_objectos/     firmware da ESP32-CAM          -> FIRMWARE.md
-│   ├── inspect_objectos.ino    câmera, ROI, Wi-Fi, setup/loop
-│   ├── camera_pins.h           pinos da AI Thinker
-│   ├── image_process.h         ROI, gaussiano, Otsu, morfologia
-│   ├── app_httpd.h             rotas HTTP
-│   └── rle_huff.h / .cpp       compressão GI (cópia de Enconding/)
-├── Enconding/                  compressão GI                  -> COMPRESSAO.md
-│   ├── rle_huff.h / .cpp       codificador (C)
-│   ├── decod.py                decodificador de referência (Python)
-│   └── test_rle_huff.cpp       teste do codificador no PC
-└── server/                     servidor (Python)              -> SERVIDOR.md
-    ├── config.py               configurações
-    ├── image_process.py        segmentação e descritores
-    ├── moments.py, k_means.py  momentos e k-means
-    ├── gi_decoder.py           descompressão GI
-    ├── esp32_client.py         comunicação com a placa
-    ├── capture_dataset.py      montagem do dataset
-    ├── training_pipeline.py    pipeline de treinamento
-    ├── classification_pipeline.py  pipeline de classificação
-    └── parity_test.py          teste de paridade
-```
+
+1. **Placa:** crie `src/edger/inspect_objectos/keys.h` com `WIFI_SSID` e `WIFI_PASS`, grave o firmware pela Arduino IDE (placa AI Thinker ESP32-CAM, com PSRAM) e coloque o IP mostrado no Monitor Serial em `ESP32_URL`, no `src/server/config.py`.
+2. **Dataset:** `python -m src.server.capture_dataset --session s1_led`
+3. **Treino:** `python -m src.server.training_pipeline`
+4. **Classificação ao vivo:** `python -m src.server.classification_pipeline` (tecla `1` = E1, `2` = E2)
+
+Os comandos rodam da raiz do repositório. O passo a passo completo está no [Guia de uso](docs/GUIA_DE_USO.md).
+
+## Documentação
+
+| Documento | Conteúdo |
+| --- | --- |
+| [docs/GUIA_DE_USO.md](docs/GUIA_DE_USO.md) | Passo a passo: gravar a placa, montar o dataset, treinar e classificar |
+| [docs/ARQUITETURA.md](docs/ARQUITETURA.md) | Visão geral, estratégias E1 e E2, caminho dos dados |
+| [docs/SEGMENTACAO_POR_COR.md](docs/SEGMENTACAO_POR_COR.md) | Segmentação pela cor do fundo (fundo de qualquer cor) |
+| [docs/FIRMWARE.md](docs/FIRMWARE.md) | Firmware da ESP32-CAM e rotas HTTP |
+| [docs/COMPRESSAO.md](docs/COMPRESSAO.md) | Compressão GI (RLE + Huffman) e contêiner GC |
+| [docs/SERVIDOR.md](docs/SERVIDOR.md) | Módulos Python do servidor |
+| [docs/DATASET.md](docs/DATASET.md) | Protocolo de captura e formato do dataset |
+| [3d_models/README.md](3d_models/README.md) | Suporte da câmera: peças, impressão e montagem |
+
+### Fundamentos matemáticos
+
+| Documento | Conteúdo |
+| --- | --- |
+| [docs/SEGMENTACAO.md](docs/SEGMENTACAO.md) | RGB565, YCbCr, subtração de fundo, distância de cor, gaussiano binomial, Otsu, morfologia |
+| [docs/COMPRESSAO.md](docs/COMPRESSAO.md#9-fundamentos-matemáticos) | Quantização, RLE, entropia, Huffman canônico, tamanho exato, comparação com JPEG |
+| [docs/DESCRITORES.md](docs/DESCRITORES.md) | Componentes conexos, contornos, Euler, compacidade, excentricidade, alongamento, solidez |
+| [docs/readme_moments.md](docs/readme_moments.md) | Momentos invariantes de Hu e Flusser |
+| [docs/readme_kmeans.md](docs/readme_kmeans.md) | K-means (Lloyd, k-means++) como classificador |
+| [docs/CLASSIFICACAO.md](docs/CLASSIFICACAO.md) | Padronização, k-means como classificador, validação por peça, métricas |
+| [docs/REFERENCIAS.md](docs/REFERENCIAS.md) | Todos os algoritmos com suas referências, e o BibTeX |
+
+## Referência principal
+
+GONZALEZ, R. C.; WOODS, R. E. *Digital Image Processing*. 3. ed. Pearson.

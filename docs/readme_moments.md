@@ -1,5 +1,7 @@
 # Momentos Invariantes
 
+Os momentos de uma imagem resumem a distribuição dos pixels de uma forma em poucos números. Combinados do jeito certo, eles não mudam quando a peça é deslocada, girada ou ampliada: são os **invariantes de Hu** [1], completados pelo **invariante de Flusser** [2]. O projeto calcula 8 desses invariantes para cada peça, em `src/server/moments.py`.
+
 
 ## Sumário
 
@@ -14,10 +16,10 @@
 9. [Reflexão e independência dos invariantes](#9-reflexão-e-independência-dos-invariantes)
 10. [Transformação logarítmica](#10-transformação-logarítmica)
 11. [Padronização (z-score)](#11-padronização-z-score)
-12. [K-means](#12-k-means)
-13. [Do agrupamento à classificação](#13-do-agrupamento-à-classificação)
-14. [Exemplo numérico completo](#14-exemplo-numérico-completo)
-15. [Limitações práticas](#15-limitações-práticas)
+12. [Implementação (`moments.py`)](#12-implementação-momentspy)
+13. [Referências](#13-referências)
+
+O uso dos invariantes como descritores, junto com os descritores de forma, está em [Descritores](DESCRITORES.md). O k-means está em [K-means](readme_kmeans.md).
 
 ---
 
@@ -531,3 +533,26 @@ $$
 onde $\bar{x}_j$ e $\sigma_j$ são a média e o desvio padrão da característica $j$, **calculados apenas no conjunto de treino** e reaplicados no teste (para não vazar informação do teste para o modelo).
 
 Após a padronização, cada característica tem média 0 e variância 1 no treino.
+
+---
+
+## 12. Implementação (`moments.py`)
+
+| Função | O que calcula | Seções |
+| --- | --- | --- |
+| `moments(img, ordem=3)` | matrizes $m$, $\mu$ e $\nu$ até a ordem 3, pela forma matricial $M = V_x^T I^T V_y$ | 2 a 6 |
+| `hu_invariants_moments(nu)` | $I_1, \dots, I_8$ a partir de $\nu$, com as variáveis auxiliares $a$, $b$, $c$, $d$ | 7 e 8 |
+| `feature_vector(img, usar_log=True)` | os 8 invariantes com a transformação log com sinal | 10 |
+| `dict_moments(img)` | dicionário com todos os $m_{pq}$, $\mu_{pq}$, $\nu_{pq}$ e $I_k$, para conferência | — |
+
+No pipeline, a entrada é a máscara binária recortada de cada peça (`image_process.descriptors()`), então $I(x, y) \in \{0, 1\}$ e $m_{00}$ é a área em pixels. A padronização da seção 11 é feita pelo `StandardScaler` dentro do `Pipeline` do treino ([Classificação](CLASSIFICACAO.md#1-padronização-z-score)).
+
+---
+
+## 13. Referências
+
+1. HU, M.-K. Visual pattern recognition by moment invariants. *IRE Transactions on Information Theory*, v. 8, n. 2, p. 179–187, 1962.
+2. FLUSSER, J. On the independence of rotation moment invariants. *Pattern Recognition*, v. 33, n. 9, p. 1405–1410, 2000.
+3. FLUSSER, J.; SUK, T.; ZITOVÁ, B. *Moments and Moment Invariants in Pattern Recognition*. Wiley, 2009.
+4. GONZALEZ, R. C.; WOODS, R. E. *Digital Image Processing*. 4. ed. Pearson, 2018. Cap. 11 (descritores de região e momentos invariantes).
+

@@ -2,8 +2,12 @@
  * inspect_objectos.ino 
  *
  * Estratégias:
- *   E1: a placa envia a imagem inteira em tons de cinza, comprimida em GI (RLE + Huffman).
+ *   E1: a placa envia a imagem inteira comprimida em GI (RLE + Huffman): em cinza (modo luma) ou os planos R, G e B (modo color).
  *   E2: a placa segmenta as peças e envia só a máscara binária, comprimida em GI.
+ *
+ * Segmentação (rota /cor):
+ *   luma : fundo escuro/claro ou subtração da imagem da bandeja vazia
+ *   color: distância de cada pixel à cor do fundo (qualquer cor), em YCbCr
  *
  * Arquivos:
  *   camera_pins.h          pinos da AI Thinker ESP32-CAM
@@ -50,15 +54,24 @@ static bool init_camera() {
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 20000000;
-  config.pixel_format = PIXFORMAT_GRAYSCALE;
+  config.pixel_format = COLOR_CAPTURE ? PIXFORMAT_RGB565 : PIXFORMAT_GRAYSCALE;
   config.frame_size = FRAME_SIZE;
   config.fb_location = CAMERA_FB_IN_PSRAM;
-  config.fb_count = 2;
-  config.grab_mode = CAMERA_GRAB_LATEST;
+
+  // em cor o quadro ocupa o dobro (2 bytes/pixel): só cabe 1 buffer junto com os demais na PSRAM
+  config.fb_count = COLOR_CAPTURE ? 1 : 2;
+
+  config.grab_mode = COLOR_CAPTURE ? CAMERA_GRAB_WHEN_EMPTY : CAMERA_GRAB_LATEST;
   if (esp_camera_init(&config) != ESP_OK) return false;
 
   sensor_t *s = esp_camera_sensor_get();
-  s->set_whitebal(s, 0);
+  
+  // Balanço de branco LIGADO: com ele desligado o OV2640 usa ganhos de fábrica e a imagem fica
+  // esverdeada (o roxo vira verde-acinzentado). Para a cor do fundo não variar durante a captura,
+  // depois de ajustar a luz troque para um preset fixo: /set?var=wb_mode&val=3 (escritório) ou 4 (casa).
+  s->set_whitebal(s, 1);
+  s->set_awb_gain(s, 1);
+  s->set_wb_mode(s, 0); // 0 = automático
   // s->set_exposure_ctrl(s, 0);
   // s->set_aec_value(s, 300);
   // s->set_gain_ctrl(s, 0);
@@ -76,30 +89,23 @@ static bool setup_roi() {
     return false;
   }
 
-  int fw = fb->width, fh = fb->height; // recupera dimenssoes da imagem
+  FW = fb->width; FH = fb->height; // dimensões do quadro inteiro
+  N_CAP = (size_t)FW * FH; // os buffers comportam o quadro inteiro
 
   // libera buffer
   esp_camera_fb_return(fb);
 
-  // configura as constantes da região de interesse
-  OX = ROI_X;
-  OY = ROI_Y;
-  W = (ROI_W > 0) ? ROI_W : fw - OX;
-  H = (ROI_H > 0) ? ROI_H : fh - OY;
+  // ROI inicial (a rota /roi muda em execução, mas volta a esta ao reiniciar)
+  int w = (ROI_W > 0) ? ROI_W : FW - ROI_X;
+  int h = (ROI_H > 0) ? ROI_H : FH - ROI_Y;
 
-  // define o tamanho dos kernels usados
-  int r_max = max(max(GAUSS_K, OPEN_K), CLOSE_K) / 2;
-
-  // verifica se a região de interesse é possivel
-  if (OX < 0 || OY < 0 || W <= 2 * r_max || H <= 2 * r_max || OX + W > fw || OY + H > fh) 
+  if (!set_roi(ROI_X, ROI_Y, w, h))
   {
     Serial.println("ROI inválida: confira ROI_X, ROI_Y, ROI_W e ROI_H");
     return false;
   }
 
-  // tamanho da imagem vetorizado
-  N = (size_t) W * H;
-  Serial.printf("Quadro %dx%d | ROI %dx%d em (%d,%d)\n", fw, fh, W, H, OX, OY);
+  Serial.printf("Quadro %dx%d %s | ROI %dx%d em (%d,%d)\n", FW, FH, COLOR_CAPTURE ? "RGB565" : "cinza", W, H, OX, OY);
   return true;
 }
 

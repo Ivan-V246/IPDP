@@ -20,25 +20,23 @@ Referência de cada módulo do servidor: o que faz, suas funções e como usar.
 8. [`capture_dataset.py`](#8-capture_datasetpy)
 9. [`training_pipeline.py`](#9-training_pipelinepy)
 10. [`classification_pipeline.py`](#10-classification_pipelinepy)
-11. [`parity_test.py`](#11-parity_testpy)
-12. [`legacy/`](#12-legacy)
+11. [`legacy/`](#11-legacy)
 
 ---
 
 ## 1. Visão geral
 
-| Módulo | Tipo | Função |
-| --- | --- | --- |
-| `config.py` | biblioteca | IP da placa, classes, pastas e parâmetros |
-| `image_process.py` | biblioteca | Segmentação (espelho da ESP32), componentes e descritores |
-| `moments.py` | biblioteca | Momentos brutos, centrais, normalizados e invariantes de Hu |
-| `k_means.py` | biblioteca | Classificador k-means supervisionado |
-| `gi_decoder.py` | biblioteca | Descompressão GI e cálculo do tamanho comprimido |
-| `esp32_client.py` | biblioteca | Comunicação com a placa |
-| `capture_dataset.py` | script | Monta o dataset |
-| `training_pipeline.py` | script | **Pipeline de treinamento** |
-| `classification_pipeline.py` | script | **Pipeline de classificação** |
-| `parity_test.py` | script | Confere se placa e servidor segmentam igual |
+| Módulo | Tipo | Função | Fundamentos |
+| --- | --- | --- | --- |
+| `config.py` | biblioteca | IP da placa, classes, pastas e parâmetros | — |
+| `image_process.py` | biblioteca | Segmentação (espelho da ESP32), componentes e descritores | [Segmentação](SEGMENTACAO.md), [Descritores](DESCRITORES.md) |
+| `moments.py` | biblioteca | Momentos brutos, centrais, normalizados e invariantes de Hu | [Momentos](readme_moments.md) |
+| `k_means.py` | biblioteca | Classificador k-means supervisionado | [K-means](readme_kmeans.md) |
+| `gi_decoder.py` | biblioteca | Descompressão GI e cálculo do tamanho comprimido | [Compressão](COMPRESSAO.md#9-fundamentos-matemáticos) |
+| `esp32_client.py` | biblioteca | Comunicação com a placa | — |
+| `capture_dataset.py` | script | Monta o dataset | [Dataset](DATASET.md) |
+| `training_pipeline.py` | script | **Pipeline de treinamento** | [Classificação](CLASSIFICACAO.md) |
+| `classification_pipeline.py` | script | **Pipeline de classificação** | [Classificação](CLASSIFICACAO.md) |
 
 Dependências entre os módulos (a seta aponta para o módulo usado):
 
@@ -55,8 +53,6 @@ flowchart BT
     tr --> km[k_means.py]
     cl[classification_pipeline.py] --> esp
     cl --> ip
-    pt[parity_test.py] --> esp
-    pt --> ip
 ```
 
 ## 2. `config.py`
@@ -69,7 +65,7 @@ Todas as configurações do servidor.
 | --- | --- | --- |
 | `ESP32_URL` | `http://10.13.31.16` | Endereço da placa (o IP aparece no Monitor Serial) |
 | `TIMEOUT_S` | 5 | Tempo máximo de espera de cada pedido, em segundos |
-| `CLASSES` | `parafuso`, `porca`, `sensor_ultrassonico`, `servo`, `motor_dc` | Classes. A ordem define as teclas 1 a 5 da captura |
+| `CLASSES` | `parafuso`, `arruela`, `antena`, `sensor_ultrassonico`, `motor_passo`, `joelho` | Classes. A ordem define as teclas 1 a 6 da captura |
 
 ### Pastas
 
@@ -102,6 +98,10 @@ Todas as configurações do servidor.
 | `GAUSS_K` | 3 | Gaussiano (igual ao firmware) |
 | `OPEN_K` | 3 | Abertura (igual ao firmware) |
 | `CLOSE_K` | 3 | Fechamento (igual ao firmware) |
+| `SEG_MODE` | `"luma"` | Modo usado quando **não há** status da placa nem `session_<s>.json` (webcam, dataset antigo): `"luma"` ou `"color"` |
+| `BG_COLOR` | `(100, 45, 130)` (roxo) | Cor do fundo (R, G, B) nesse mesmo caso |
+| `CHROMA_W` | 4 | Peso da diferença de cor na distância (igual ao firmware) |
+| `LUMA_W` | 1 | Peso da diferença de brilho na distância (igual ao firmware) |
 | `MIN_AREA` | 80 | Área mínima de uma peça, em pixels |
 | `MIN_HOLE_AREA` | 8 | Furos menores que isso são considerados ruído |
 | `BORDER_MARGIN` | 3 | Peças a menos disso da borda são consideradas cortadas |
@@ -115,6 +115,8 @@ Todas as configurações do servidor.
 | `E1_JPEG_Q` | 10, 30, 50, 70, 90 | Qualidades JPEG testadas na E1 (comparação) |
 
 ## 3. `image_process.py`
+
+> Matemática: [Segmentação](SEGMENTACAO.md) (cor, gaussiano, Otsu, morfologia) e [Descritores](DESCRITORES.md) (componentes, contornos, descritores de forma).
 
 Segmentação, componentes conexos e descritores. As funções de segmentação são uma **cópia exata** das do firmware (ver [ARQUITETURA.md](ARQUITETURA.md#4-a-segmentação-é-idêntica-na-placa-e-no-servidor)).
 
@@ -131,17 +133,23 @@ Segmentação, componentes conexos e descritores. As funções de segmentação 
 
 | Função | Descrição |
 | --- | --- |
-| `load_background(background_dir, session)` | Média arredondada das fotos `background_<session>_*.png` (mesma conta da ESP32); `None` se não houver |
-| `grayscale(img)` | Converte para tons de cinza, se necessário |
+| `load_background(background_dir, session)` | Média arredondada das fotos `background_<session>_*.png` (mesma conta da ESP32; fotos em cor viram Y antes); `None` se não houver |
+| `grayscale(img)` | Converte para tons de cinza, se necessário. Em cor usa o **Y inteiro** da placa (não o `cv2.cvtColor`) |
+| `ycbcr(img)` | Imagem BGR → planos Y, Cb, Cr (BT.601, inteiro, igual à placa) |
+| `ycbcr_of_color(rgb)` | Uma cor (R, G, B) → (Y, Cb, Cr) |
+| `color_distance(img, bg_color)` | Distância de cada pixel até a cor do fundo, 0 a 255 |
+| `rgb565_to_bgr(raw, w, h)` | Bytes RGB565 (byte alto primeiro) → imagem BGR, com a expansão da placa |
+| `bg_color_from_status(status)` | Cor do fundo se o status (da placa ou da sessão) estiver no modo `color`; senão `None` |
+| `pick_color(img, x, y, r=2)` | Cor média (R, G, B) de uma janela em volta de um clique |
 | `binomial_kernel(k)` | Coeficientes binomiais do gaussiano |
 | `gaussian_blur(img, k)` | Gaussiano k×k inteiro, igual ao da placa |
 | `otsu(img)` | Limiar de Otsu, com o mesmo desempate da placa |
 | `erode(mask, k)` / `dilate(mask, k)` | Erosão e dilatação com elemento quadrado k×k |
-| `segment(img, background=None)` | Segmentação completa. Devolve `(máscara 0/255, limiar)` |
+| `segment(img, background=None, bg_color=None)` | Segmentação completa. Com `bg_color`, modo cor (precisa da imagem BGR); sem, modo luminância. Devolve `(máscara 0/255, limiar)` |
 | `components(mask)` | Separa as peças. Cada peça é um dicionário (ver abaixo) |
 | `descriptors(piece_mask)` | Os 15 descritores de uma peça, num dicionário |
 | `process_mask(mask, ignore_border=True)` | Componentes + descritores a partir de uma máscara pronta (o que o servidor faz na **E2**) |
-| `process_image(img, background=None, ignore_border=True)` | Segmentação + componentes + descritores (o que o servidor faz na **E1** e no treino). Devolve `(peças, máscara, limiar)` |
+| `process_image(img, background=None, ignore_border=True, bg_color=None)` | Segmentação + componentes + descritores (o que o servidor faz na **E1** e no treino). Devolve `(peças, máscara, limiar)` |
 | `draw(img, objects, mask=None, labels=None)` | Imagem de conferência com contornos e caixas |
 
 Cada peça devolvida por `components()` e `process_*()` é um dicionário:
@@ -183,6 +191,8 @@ for p in pieces:
 
 ## 4. `moments.py`
 
+> Matemática: [Momentos invariantes](readme_moments.md).
+
 Momentos de imagem, conforme a teoria em [readme_moments.md](readme_moments.md).
 
 | Função | Descrição |
@@ -194,6 +204,8 @@ Momentos de imagem, conforme a teoria em [readme_moments.md](readme_moments.md).
 
 ## 5. `k_means.py`
 
+> Matemática: [K-means](readme_kmeans.md).
+
 `KMeansClassifier(n_clusters=3, n_init=10, max_iter=300, random_state=None)` transforma o k-means (não supervisionado) num classificador compatível com o scikit-learn:
 
 - **`fit(X, y)`**: roda o k-means em `X` sem olhar os rótulos; depois, cada grupo recebe a classe mais comum entre seus membros (grupos vazios recebem a primeira classe);
@@ -203,6 +215,8 @@ Por ser um estimador do scikit-learn, entra direto em `Pipeline` e `GridSearchCV
 
 ## 6. `gi_decoder.py`
 
+> Matemática: [Compressão, seção 9](COMPRESSAO.md#9-fundamentos-matemáticos) (quantização, RLE, entropia, Huffman canônico, tamanho exato).
+
 Descompressão do pacote GI em Python. Referência completa em [COMPRESSAO.md](COMPRESSAO.md#5-decodificadores-em-python).
 
 | Função | Uso principal |
@@ -211,6 +225,8 @@ Descompressão do pacote GI em Python. Referência completa em [COMPRESSAO.md](C
 | `decode_mask(data)` | E2: bytes da resposta → máscara 0/255 |
 | `quantize(img, bits)` | Simula a E1 offline |
 | `compressed_size(img, bits)` | Tamanho exato do pacote, sem comprimir |
+| `decode_color(data)` | E1 em cor: contêiner GC → `(bits, imagem BGR, tempo na placa em µs)` |
+| `color_compressed_size(img, bits)` | Tamanho exato do contêiner GC de uma imagem BGR |
 
 ## 7. `esp32_client.py`
 
@@ -223,13 +239,19 @@ Encapsula a comunicação com a placa. Usa uma `requests.Session`, que mantém a
 | `status()` | `/status` | dicionário com o estado da placa |
 | `set(var, val)` | `/set` | texto da resposta |
 | `background()` | `/fundo` | fundo guardado na placa (matriz) ou `None` |
-| `capture_background()` | `/fundo?acao=capturar` | texto da resposta |
-| `clear_background()` | `/fundo?acao=limpar` | texto da resposta |
+| `capture_background()` | `/fundo?action=capturar` | texto da resposta |
+| `clear_background()` | `/fundo?action=limpar` | texto da resposta |
 | `raw()` | `/raw` | `Frame` com `img` |
 | `e1(bits=8)` | `/e1?bits=…` | `Frame` com `img` (já descomprimida) |
 | `e1_jpeg(quality=50)` | `/e1?codec=jpeg` | `Frame` com `img` |
 | `e2(fmt="gi")` | `/e2?fmt=…` | `Frame` com `mask` 0/255 |
-| `parity()` | `/paridade` | `(cinza, máscara 0/1, cabeçalhos)` do mesmo quadro |
+| `parity()` | `/paridade` | `(imagem, máscara 0/1, cabeçalhos)` do mesmo quadro; a imagem vem em cor (BGR) se a placa captura em cor |
+| `color()` | `/cor` | `{"seg_mode": …, "bg_color": […], …}` |
+| `set_color(r, g, b)` | `/cor?r=…&g=…&b=…` | define a cor do fundo e liga o modo `color` |
+| `set_seg_mode(mode)` | `/cor?mode=…` | `"luma"` ou `"color"` |
+| `seg_settings()` | `/status` + `/fundo` | `(fundo ou None, cor do fundo ou None)`: o que o servidor precisa para segmentar **igual à placa** |
+
+`raw()` e `e1()` devolvem a imagem em cor (BGR) quando a placa manda `X-Channels: 3`; na E1 em cor, `t_edge_ms` vem do rodapé do contêiner GC.
 
 Se a placa responder ao `/e1` ou `/e2` sem um pacote GI (firmware antigo), o cliente levanta um `RuntimeError` explicando o problema.
 
@@ -281,42 +303,49 @@ python -m src.server.capture_dataset --webcam 0       # testa o fluxo sem a plac
 | `+` / `-` | Muda o número da peça física |
 | espaço | Salva a foto (no modo individual, só se houver exatamente 1 peça válida) |
 | `b` | Salva uma foto do fundo (bandeja vazia) para o dataset |
-| `f` | Captura o fundo também na ESP32 (usado pela E2) |
+| `f` | Captura o fundo também na ESP32 (usado pela E2; em cor, também mede a cor do fundo) |
+| `c` | Alterna a segmentação da placa entre luminância e cor |
+| `w` | Troca o balanço de branco da placa: auto, sol, nublado, escritório, casa |
+| `r` | Recorte (ROI): arraste um retângulo na janela que abre e aperte Enter; o terminal mostra os valores para fixar no `.ino` |
+| `x` | Volta o recorte para o quadro inteiro |
+| clique | Usa a cor do ponto clicado como cor do fundo (liga o modo cor) |
 | `m` | Alterna entre modo individual (1 peça) e multi (várias peças, para teste) |
 | `a` | Liga/desliga a exposição automática |
 | `[` / `]` | Diminui/aumenta a exposição manual |
 | `q` | Sai |
 
-No início de cada sessão, o script também grava `background/session_<sessão>.json` com os ajustes do sensor.
+A pré-visualização ao vivo vem em JPEG (`--preview jpeg`, padrão, `--quality 85`), que é rápida; ao apertar espaço (ou `b`), o script busca a imagem **sem compressão** (`/raw?fmt=rgb565`), segmenta de novo e só salva se houver uma peça válida. `--preview raw` mostra a imagem sem compressão, mais lenta.
+
+No início de cada sessão, o script também grava `background/session_<sessão>.json` com os ajustes do sensor **e da segmentação** (`seg_mode`, `bg_color`), e regrava o arquivo sempre que a cor ou o modo mudam. O treino lê esse arquivo para segmentar cada sessão do mesmo jeito que ela foi capturada. A linha `segmentacao:` na tela mostra o modo e uma amostra da cor.
 
 ## 9. `training_pipeline.py`
+
+> Matemática: [Classificação](CLASSIFICACAO.md) (padronização, k-means como classificador, validação por peça, métricas, avaliação da compressão).
 
 **Pipeline de treinamento**, em cinco etapas:
 
 ```mermaid
 flowchart LR
     A[1. Extração<br/>metadata.csv → features.csv] --> B[2. Divisão<br/>por peça física]
-    B --> C[3. Treino<br/>k-means, k-NN, SVM]
+    B --> C[3. Treino<br/>k-means]
     C --> D[4. Compressão offline<br/>bytes × acurácia]
     D --> E[5. Modelo final<br/>classifier.joblib]
 ```
 
-1. **Extração:** segmenta cada foto do `metadata.csv` (modo individual) e calcula os descritores. Fotos que não resultam em exatamente uma peça são descartadas e listadas.
-2. **Divisão:** separa treino e teste **por peça física** (`piece_id`), com `StratifiedGroupKFold`: fotos da mesma peça nunca ficam nos dois lados. Com menos de 2 peças por classe, cai para divisão por foto e avisa que o resultado é otimista.
+1. **Extração:** segmenta cada foto do `metadata.csv` (modo individual) e calcula os descritores. Fotos que não resultam em exatamente uma peça são descartadas e listadas. Cada sessão é segmentada no modo em que foi capturada (`session_<s>.json`): no modo cor, a foto é lida em cor e segmentada pela cor do fundo; no modo luminância, vira cinza (Y) antes. A cor do fundo de cada foto é escolhida por `--bg-color`. As fotos descartadas são salvas em `<data>/discarded/`, com a máscara em vermelho.
+2. **Divisão:** separa treino e teste **por peça física** (`piece_id`), com `StratifiedGroupKFold`: fotos da mesma peça nunca ficam nos dois lados. Uma classe com **uma peça só** tem as fotos divididas, na ordem de captura, em 5 blocos que fazem o papel de peças; só essa classe fica otimista, e o treino avisa.
 3. **Treino:** cada modelo vem num `Pipeline` com padronização (z-score), e os hiperparâmetros são escolhidos por validação cruzada agrupada no treino, maximizando o F1 macro:
 
    | Modelo | Hiperparâmetros testados |
    | --- | --- |
-   | `kmeans` | `n_clusters` em 5, 8, 10, 15, 20 (só valores ≥ nº de classes) |
-   | `knn` | `n_neighbors` em 1, 3, 5, 7, 9 |
-   | `svm` | `C` em 0,1, 1, 10, 100; kernel linear ou RBF |
+   | `kmeans` | `n_clusters` em 6, 8, 10, 15, 20, 30, 40 (só valores ≥ nº de classes) |
 
-4. **Compressão offline:** nas peças de teste, mede a acurácia e o tamanho do pacote para a E1 (cada nível de `E1_BITS`), a E1 em JPEG (`E1_JPEG_Q`, com o codificador do OpenCV) e a E2. Não precisa da placa: a E1 é simulada com `quantize()` e o tamanho com `compressed_size()`. Peças que não segmentam como um único objeto contam como erro.
+4. **Compressão offline:** nas peças de teste, mede a acurácia e o tamanho do pacote para a E1 (cada nível de `E1_BITS`), a E1 em JPEG (`E1_JPEG_Q`, com o codificador do OpenCV) e a E2. Não precisa da placa: a E1 é simulada com `quantize()` e o tamanho com `compressed_size()` (ou `color_compressed_size()`, nas sessões em modo cor, com `raw_bytes` = 3 × largura × altura). Peças que não segmentam como um único objeto contam como erro.
 5. **Modelo final:** treina o modelo escolhido com **todos** os dados e salva.
 
 ```bash
 python -m src.server.training_pipeline
-python -m src.server.training_pipeline --model svm --features hu shape
+python -m src.server.training_pipeline --features hu shape
 python -m src.server.training_pipeline --train-bits 4
 ```
 
@@ -324,9 +353,10 @@ python -m src.server.training_pipeline --train-bits 4
 | --- | --- | --- |
 | `--data` | `config.DATA_DIR` | Pasta do dataset |
 | `--features` | `hu shape size` | Grupos de descritores usados |
-| `--model` | `kmeans` | Modelo salvo para a classificação (`kmeans`, `knn` ou `svm`) |
+| `--model` | `kmeans` | Modelo salvo para a classificação (só `kmeans`) |
 | `--train-bits` | 8 | Treina com as imagens quantizadas como chegam na E1 (8 = originais) |
 | `--no-compression` | — | Pula a etapa 4 |
+| `--bg-color` | `photo` | Cor do fundo no modo cor: `photo` (a gravada na linha do `metadata.csv`, se houver; senão a da sessão), `session` (a última da sessão) ou `auto` (mediana de cada canal da própria foto) |
 | `--no-masks` | — | Não salva as máscaras em `processed/` |
 
 ### Saídas
@@ -335,9 +365,10 @@ python -m src.server.training_pipeline --train-bits 4
 | --- | --- |
 | `<data>/features.csv` | `file`, `label`, `piece_id`, `session` e os 15 descritores |
 | `<data>/processed/` | máscara de cada peça, para conferência visual |
+| `<data>/discarded/` | fotos que não deram uma peça só, com a máscara em vermelho |
 | `results/confusion_matrix_<modelo>.png` | matriz de confusão no teste |
 | `results/training_summary.json` | melhores parâmetros, F1 da validação, acurácia e F1 no teste |
-| `results/compression_offline.csv` | `strategy`, `param`, `model`, `mean_bytes`, `raw_bytes`, `accuracy`, `f1_macro`, `segmentation_failures` |
+| `results/compression_offline.csv` | `strategy`, `param`, `model`, `mean_bytes`, `raw_bytes` (média), `compression_ratio`, `accuracy`, `f1_macro`, `segmentation_failures` |
 | `results/tradeoff_curve.png` | **curva de compromisso**: bytes por quadro × acurácia |
 | `models/classifier.joblib` | o modelo |
 
@@ -351,11 +382,11 @@ O `classifier.joblib` é um dicionário: `model` (o `Pipeline` treinado), `featu
 | --- | --- | --- |
 | Pedido à placa | `esp.e1(bits)` | `esp.e2()` |
 | Descompressão | `decode_image` | `decode_mask` |
-| Segmentação | `segment()` no servidor, com o fundo baixado da placa | já veio pronta |
+| Segmentação | `segment()` no servidor, com o fundo (ou a cor do fundo) da placa | já veio pronta |
 | Descritores | `process_mask()` | `process_mask()` |
 | Classificação | modelo do `classifier.joblib` | modelo do `classifier.joblib` |
 
-Na E1, o servidor usa **o mesmo fundo guardado na placa** (baixado de `/fundo`), para que a única diferença entre as estratégias seja onde a segmentação acontece.
+Na E1, o servidor usa **o mesmo fundo guardado na placa** (baixado de `/fundo`) e, no modo cor, **a mesma cor de fundo** (lida do `/status`), para que a única diferença entre as estratégias seja onde a segmentação acontece.
 
 ### Modo ao vivo
 
@@ -372,7 +403,11 @@ A janela mostra o frame (na E1) ou a máscara (na E2), com cada peça contornada
 | `1` / `2` | Troca para E1 / E2 |
 | `+` / `-` | Muda os bits da E1 |
 | `o` | Mostra o frame original (`/raw`), também na E2 e na E1 com menos de 8 bits; esse pedido extra fica fora das medidas |
-| `f` | Captura o fundo na placa (bandeja vazia) |
+| `f` | Captura o fundo na placa (bandeja vazia; em cor, também mede a cor do fundo) |
+| `c` | Alterna a segmentação da placa entre luminância e cor |
+| clique | Usa a cor do ponto clicado como cor do fundo (só sobre imagem colorida: E1 em cor ou com `o`) |
+| `r` | Recorte (ROI), igual ao do `capture_dataset`: arraste um retângulo sobre a imagem atual e aperte Enter |
+| `x` | Volta o recorte para o quadro inteiro |
 | `s` | Salva a tela em `results/frame_*.png` |
 | `q` | Sai |
 
@@ -403,36 +438,6 @@ Monte uma cena fixa na bandeja. O script roda, na ordem: E1 em cada nível de bi
 
 Ao iniciar, o pipeline compara as constantes de segmentação da placa (`/status`) com o `config.py` e avisa se diferirem.
 
-## 11. `parity_test.py`
-
-Confere se a segmentação da placa é idêntica à do Python e se a compressão funciona.
-
-```bash
-python -m src.server.parity_test
-python -m src.server.parity_test --times 10 --save
-python -m src.server.parity_test --no-window          # só texto (ex.: via SSH)
-```
-
-| Argumento | Padrão | Descrição |
-| --- | --- | --- |
-| `--url` | `config.ESP32_URL` | Endereço da placa |
-| `--times` | 5 | Repetições |
-| `--no-window` | — | Não abre janela |
-| `--save` | — | Grava todos os painéis em `results/parity/` (com diferenças, grava sempre) |
-
-Para cada repetição, mostra uma janela com quatro painéis: o quadro em cinza, a máscara da placa, a máscara do Python e as diferenças (vermelho = só a placa marcou; verde = só o Python). Qualquer tecla avança e `q` encerra. No fim, testa a compressão: compara a E2 comprimida com a sem compressão e mostra o tamanho da E1 com 8 e 4 bits.
-
-Saída esperada:
-
-```
-Fundo na ESP32: sim
-[1] limiar ESP32 112 | Python 112 | pixels diferentes: 0
-...
-Segmentação: OK, idêntica.
-E2: GI 1088 B x sem compressão 38400 B (35x menor) | pixels diferentes: 0
-Compressão: OK.
-```
-
-## 12. `legacy/`
+## 11. `legacy/`
 
 `main.py` (YOLO) e `save_data_set.py` são scripts da primeira fase do projeto. Eles usam as rotas do exemplo CameraWebServer (`/control` e o vídeo em `:81/stream`), que **não existem** no firmware `inspect_objectos`. Ficam só como histórico.

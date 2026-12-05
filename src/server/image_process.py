@@ -2,8 +2,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import config as config
-from moments import moments, feature_vector
+import src.server.config as config
+from src.server.moments import moments, feature_vector
 
 # constantes
 HU_NAMES = [f"hu{i}" for i in range(1, 9)]
@@ -16,8 +16,8 @@ def load_background(background_dir: Path, session: str):
     """Média arredondada das fotos da bandeja vazia de uma sessão (mesma conta da ESP32)."""
 
     files = sorted(Path(background_dir).glob(f"background_{session}_*.png"))
-    stack = [cv2.imread(str(f), cv2.IMREAD_GRAYSCALE) for f in files]
-    stack = [s for s in stack if s is not None]
+    stack = [cv2.imread(str(f), cv2.IMREAD_UNCHANGED) for f in files]
+    stack = [grayscale(s) for s in stack if s is not None]  # em cor: Y de cada foto, como a ESP32
 
     if not stack:
         return None
@@ -27,11 +27,75 @@ def load_background(background_dir: Path, session: str):
 
     return ((total + n // 2) // n).astype(np.uint8)
 
-# transforma para escala de cinza
+# Cor: RGB -> YCbCr inteiro (BT.601, faixa cheia), igual às funções luma/chroma_b/chroma_r da ESP32.
+def ycbcr(img):
+    """Imagem BGR (uint8) -> (Y, Cb, Cr) como int32, com as mesmas contas inteiras da ESP32."""
+
+    b = img[..., 0].astype(np.int32)
+    g = img[..., 1].astype(np.int32)
+    r = img[..., 2].astype(np.int32)
+    y = (77 * r + 150 * g + 29 * b + 128) >> 8
+    cb = ((-43 * r - 85 * g + 128 * b + 128) >> 8) + 128
+    cr = ((128 * r - 107 * g - 21 * b + 128) >> 8) + 128
+
+    return y, cb, cr
+
+def ycbcr_of_color(rgb):
+    """(R, G, B) -> (Y, Cb, Cr) de uma cor só."""
+
+    r, g, b = (int(v) for v in rgb)
+    pixel = np.array([[[b, g, r]]], np.uint8)
+    y, cb, cr = ycbcr(pixel)
+
+    return int(y[0, 0]), int(cb[0, 0]), int(cr[0, 0])
+
+def color_distance(img, bg_color):
+    """Distância de cada pixel à cor do fundo, 0..255 (igual à color_distance() da ESP32)."""
+
+    y, cb, cr = ycbcr(img)
+    y0, cb0, cr0 = ycbcr_of_color(bg_color)
+    dc = np.abs(cb - cb0) + np.abs(cr - cr0)
+    dy = np.abs(y - y0)
+    d = (config.CHROMA_W * dc + config.LUMA_W * dy) >> 2
+
+    return np.minimum(d, 255).astype(np.uint8)
+
+def rgb565_to_bgr(raw, w, h):
+    """Bytes RGB565 da câmera (byte alto primeiro) -> imagem BGR 8 bits, com a conta da ESP32."""
+
+    p = np.frombuffer(raw, np.uint8).reshape(h, w, 2).astype(np.uint16)
+    hb, lb = p[..., 0], p[..., 1]
+    r = hb & 0xF8
+    g = ((hb & 0x07) << 5) | ((lb & 0xE0) >> 3)
+    b = (lb & 0x1F) << 3
+
+    return np.dstack([b, g, r]).astype(np.uint8)
+
+def bg_color_from_status(status):
+    """Cor do fundo se a placa (ou a sessão) estiver no modo color; senão None (modo luma)."""
+
+    if status and status.get("seg_mode") == "color" and status.get("bg_color"):
+        return tuple(int(v) for v in status["bg_color"])
+
+    if not status and config.SEG_MODE == "color":
+        return tuple(config.BG_COLOR)
+
+    return None
+
+def pick_color(img, x, y, r=2):
+    """Cor média (R, G, B) de uma janela (2r+1)x(2r+1) em volta de (x, y), para escolher a cor do fundo."""
+
+    h, w = img.shape[:2]
+    patch = img[max(0, y - r):min(h, y + r + 1), max(0, x - r):min(w, x + r + 1)]
+    b, g, rr = (int(round(v)) for v in patch.reshape(-1, 3).mean(axis=0))
+
+    return rr, g, b
+
+# transforma para escala de cinza (em cor: o mesmo Y inteiro da ESP32, não o do OpenCV)
 def grayscale(img):
     
     if img.ndim == 3:
-        return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        return ycbcr(img)[0].astype(np.uint8)
     
     return img
 
@@ -133,9 +197,20 @@ def dilate(mask, k):
 
 
 # segmentação
-def segment(img, background=None):
-    """Devolve (máscara 0/255, limiar de Otsu). Espelho exato da threshold_otsu() da ESP32."""
-    
+def segment(img, background=None, bg_color=None):
+    """Devolve (máscara 0/255, limiar de Otsu). Espelho exato da threshold_otsu() da ESP32.
+
+    bg_color = (R, G, B): modo color, a peça é o que está longe da cor do fundo (img em cor, BGR).
+    bg_color = None: modo luma, como antes (subtração do fundo ou limiar direto no cinza).
+    """
+
+    if bg_color is not None:
+        if img.ndim != 3:
+            raise ValueError("o modo color precisa da imagem em cor (BGR)")
+        base = color_distance(img, bg_color)  # longe da cor do fundo = claro = peça
+        bright = True
+        return _threshold(base, bright)
+
     g = grayscale(img)
 
     if background is not None and config.USE_BACKGROUND and background.shape == g.shape:
@@ -145,6 +220,11 @@ def segment(img, background=None):
     else:
         base = g
         bright = config.BRIGHT_OBJECT
+
+    return _threshold(base, bright)
+
+def _threshold(base, bright):
+    """Gaussiano -> Otsu -> abertura -> fechamento, igual nos dois modos."""
 
     smooth = gaussian_blur(base, config.GAUSS_K)
     thres = otsu(smooth)
@@ -194,9 +274,12 @@ def descriptors(piece_mask):
     
     m = (piece_mask > 0).astype(np.uint8)
 
+    # cortonos da maskara
     contours, hier = cv2.findContours(m, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    
     if not contours:
         return None
+    
     hier = hier[0]
     outer = [i for i in range(len(contours)) if hier[i][3] == -1]
     ext = max(outer, key=lambda i: cv2.contourArea(contours[i]))
@@ -249,17 +332,17 @@ def process_mask(mask, ignore_border=True):
 
     return [o for o in objects if o["features"] is not None]
 
-def process_image(img, background=None, ignore_border=True):
+def process_image(img, background=None, ignore_border=True, bg_color=None):
     """Segmentação + componentes + descritores (é o que o servidor faz na E1 e no treino)."""
     
-    mask, thres = segment(img, background)
+    mask, thres = segment(img, background, bg_color)
 
     return process_mask(mask, ignore_border), mask, thres
 
 def draw(img, objects, mask=None, labels=None):
     """Sobreposição para conferência: contorno da máscara e caixa de cada peça."""
     
-    vis = cv2.cvtColor(grayscale(img), cv2.COLOR_GRAY2BGR)
+    vis = img.copy() if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
 
     if mask is not None:
         contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)

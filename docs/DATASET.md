@@ -50,8 +50,8 @@ Mexeu na luz, na altura ou na exposição? Comece uma **nova sessão** e fotogra
 
 **Use várias peças físicas diferentes de cada classe, e não muitas fotos da mesma peça.**
 
-- Parafusos e porcas: 8 a 10 peças diferentes (comprimentos e diâmetros variados).
-- Sensor, servo e motor: todas as unidades disponíveis, idealmente 3 ou mais de cada.
+- Parafusos: todos os disponíveis (comprimentos e tipos variados). Arruelas: de 13 mm de diâmetro externo para cima.
+- Antena, sensor, motor de passo e joelho: todas as unidades disponíveis; **no mínimo 2 por classe** (o treino separa por peça física), idealmente 3 ou mais.
 - Separe as peças em potinhos numerados: o número é o **número da peça** (teclas `+`/`-`).
 
 Esse número vai para o `metadata.csv` como `piece_id`, e o treinamento garante que **fotos da mesma peça nunca ficam no treino e no teste ao mesmo tempo**. Sem isso, o modelo "decora" a peça e a acurácia sai inflada.
@@ -66,10 +66,23 @@ Regras:
 
 - **Uma peça por foto** no modo individual (o script não salva se houver mais de uma).
 - A peça deve ficar **inteira na imagem**, longe da borda: contorno vermelho significa peça encostada na borda.
-- **Sempre na posição estável:** parafuso deitado, porca na face plana, sensor com a placa deitada, servo e motor deitados. Uma porca de lado vira um retângulo; um parafuso em pé vira um círculo.
-- **Fios** do servo e do motor sempre na mesma posição (enrolados por baixo ou presos para fora do campo de visão).
-- **Furos:** confira o número de Euler na tela (`E=1` sem furos, `E=0` um furo como a porca, negativo vários furos, como o sensor). Se os furos sumirem, aproxime a câmera ou diminua o `CLOSE_K`.
+- **Sempre na posição estável:** parafuso deitado, arruela na face plana, antena deitada com a placa virada para cima, sensor com os transdutores para cima, motor de passo com o eixo para cima, joelho deitado de lado. Uma arruela de lado vira um retângulo; um parafuso em pé vira um círculo.
+- **Fios** do motor de passo sempre na mesma posição (enrolados por baixo ou presos para fora do campo de visão).
+- **Furos:** confira o número de Euler na tela (`E=1` sem furos, `E=0` um furo, como a arruela). Se os furos sumirem, aproxime a câmera ou diminua o `CLOSE_K`.
 - Limpe poeira e fiapos do fundo.
+
+### Protocolo por classe
+
+| Tecla | Classe | Pose estável | Variar | Cuidados | Fotos por unidade |
+| --- | --- | --- | --- | --- | --- |
+| `1` | `parafuso` | deitado | 8 rotações, cabeça para os dois lados, 5 posições; parafusos de máquina e de madeira | parafuso de madeira rola: apoie e confira se ficou inteiro | 7 a 8 (~9 unidades) |
+| `2` | `arruela` | na face plana | 5 posições, as duas faces; rotação quase não muda nada | furo precisa aparecer aberto (`E=0`); use arruelas de 13 mm ou mais; mais unidades ajudam muito | 20 a 25 (3 unidades) |
+| `3` | `antena` | deitada, placa para cima | 8 rotações, placa para cima e para baixo; posições só onde ela cabe inteira | deixe a antena **reta** (a articulação muda a silhueta); ~15 cm não cabe nos cantos | 20 a 25 (3 unidades) |
+| `4` | `sensor_ultrassonico` | transdutores para cima | 8 rotações, 5 posições | pinos sempre retos; sem jumpers conectados | 12 a 14 (5 unidades) |
+| `5` | `motor_passo` | eixo para cima, tampa azul apoiada | 8 rotações, 5 posições | cabo enrolado e preso com fita **embaixo** do motor, sem aparecer na máscara: o fio liga o motor à borda e a foto é descartada | 30 a 35 (2 unidades) |
+| `6` | `joelho` | deitado de lado | 8 rotações, as duas faces (o L espelhado), 5 posições | não fotografar em pé (vira um anel); limpe a poeira | 20 a 25 (3 unidades) |
+
+Meta: 60 a 80 fotos por classe. Distribua cada classe pelas sessões de luz: ~60 % na sessão principal (LED difuso) e ~20 % em cada sessão extra (luz ambiente de dia e lâmpada do teto à noite).
 
 **Fotos com várias peças:** aperte **`m`** e tire de 30 a 50 fotos com 2 a 5 peças, algumas encostadas. Elas não entram no treino; servem para testar o sistema completo.
 
@@ -81,7 +94,7 @@ Por padrão, o dataset fica em `src/data/` (ver `config.DATA_DIR`):
 src/data/
 ├── raw/
 │   ├── parafuso/parafuso_p03_20261130_0012.png
-│   ├── porca/ ...
+│   ├── arruela/ ...
 │   └── multi/multi_20261130_0001.png
 ├── background/
 │   ├── background_20261130_001.png
@@ -97,7 +110,7 @@ As fotos são salvas em **PNG, sem perdas, sem nenhuma sobreposição**. Elas s�
 
 ### Nome das fotos
 
-- Individual: `<classe>_p<peça>_<sessão>_<nº>.png`, por exemplo `servo_p02_20261130_0007.png`.
+- Individual: `<classe>_p<peça>_<sessão>_<nº>.png`, por exemplo `motor_passo_p02_20261130_0007.png`.
 - Multi: `multi_<sessão>_<nº>.png`.
 - Fundo: `background_<sessão>_<nº>.png`.
 
@@ -117,7 +130,9 @@ As fotos são salvas em **PNG, sem perdas, sem nenhuma sobreposição**. Elas s�
 
 ### `session_<sessão>.json`
 
-Os ajustes do sensor naquela sessão (resposta de `/status`), útil para o relatório.
+Os ajustes do sensor e da segmentação naquela sessão (resposta de `/status`). O treino usa `seg_mode` e `bg_color` daqui: uma sessão capturada no modo cor é segmentada pela cor do fundo, e as fotos dela são PNG coloridos. Sessões sem esse arquivo usam `SEG_MODE`/`BG_COLOR` do `config.py`.
+
+> Não misturem modos dentro de uma sessão: se trocar o pano ou o modo, comece uma sessão nova (`--session`).
 
 ### `features.csv` (uma linha por peça, gerado pelo treinamento)
 

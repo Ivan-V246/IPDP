@@ -1,0 +1,39 @@
+{
+  "largura": 205,
+  "altura": 145,
+  "roi": [
+    223,
+    64,
+    205,
+    145
+  ],
+  "fundo": false,
+  "obj_claro": true,
+  "gauss_k": 3,
+  "open_k": 3,
+  "close_k": 3,
+  "aec": 0,
+  "aec_value": 490,
+  "agc": 1,
+  "agc_gain": 2,
+  "brightness": 0,
+  "contrast": 0,
+  "saturation": 0,
+  "awb": 1,
+  "awb_gain": 1,
+  "wb_mode": 0,
+  "color_capture": true,
+  "seg_mode": "color",
+  "bg_color": [
+    108,
+    108,
+    170
+  ],
+  "bg_ycbcr": [
+    115,
+    159,
+    123
+  ],
+  "chroma_w": 4,
+  "luma_w": 1
+}

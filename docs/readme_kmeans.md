@@ -1,4 +1,8 @@
-## K-means
+# K-means
+
+O k-means agrupa vetores em $k$ grupos sem usar rótulos [1]. No projeto ele é o classificador principal: `src/server/k_means.py` (`KMeansClassifier`) agrupa os descritores das peças com o `KMeans` do scikit-learn [3] (algoritmo de Lloyd, inicialização k-means++ [2], `n_init` = 10, `max_iter` = 300) e dá a cada grupo a classe da maioria. As seções 1 a 6 explicam o algoritmo que o scikit-learn executa; a parte final, a classificação.
+
+A comparação com k-NN e SVM e a validação estão em [Classificação](CLASSIFICACAO.md).
 
 ### 1 - Objetivo
 
@@ -34,11 +38,13 @@ O melhor centro é a **média** dos pontos do grupo (daí o nome *k-means*).
 
 ### 3 - Convergência
 
-Cada passo nunca aumenta $J$. Como $J \geq 0$ e só existem $k^n$ atribuições possíveis (um número finito), o algoritmo **sempre converge** em número finito de passos, para um mínimo local. Na prática, o código para quando o deslocamento total dos centros fica abaixo de uma tolerância:
+Cada passo nunca aumenta $J$. Como $J \geq 0$ e só existem $k^n$ atribuições possíveis (um número finito), o algoritmo **sempre converge** em número finito de passos, para um mínimo local. Na prática, o scikit-learn para depois de `max_iter` iterações ou quando o deslocamento total dos centros fica abaixo de uma tolerância:
 
 $$
 \sum_{j} \left\lVert \mathbf{c}_j^{(t+1)} - \mathbf{c}_j^{(t)} \right\rVert^2 \leq \text{tol}
 $$
+
+em que a tolerância (padrão $10^{-4}$) é relativa à variância média dos dados.
 
 ### 4 - Cálculo vetorizado das distâncias
 
@@ -54,7 +60,7 @@ $$
 D = \underbrace{\operatorname{diag}(XX^T)\,\mathbf{1}^T}_{n \times k} - 2\,XC^T + \underbrace{\mathbf{1}\,\operatorname{diag}(CC^T)^T}_{n \times k}
 $$
 
-Uma multiplicação de matrizes ($XC^T$) substitui o laço sobre pares. Erros de arredondamento podem gerar valores levemente negativos, por isso o código aplica $\max(D, 0)$.
+Uma multiplicação de matrizes ($XC^T$) substitui o laço sobre pares; é assim que o scikit-learn calcula as distâncias. Erros de arredondamento podem gerar valores levemente negativos, que são cortados em zero.
 
 ### 5 - Inicialização k-means++
 
@@ -74,8 +80,8 @@ Pontos longe dos centros atuais têm mais chance de serem escolhidos. Garantia t
 
 ### 6 - Múltiplas execuções e clusters vazios
 
-- Como o resultado ainda é um mínimo local, o código roda `n_init` vezes com inicializações diferentes e fica com a solução de **menor inércia**.
-- Se um cluster fica vazio, a média não está definida. O código o reposiciona no ponto mais distante do seu centro atual, o ponto "pior servido", o que reduz $J$.
+- Como o resultado ainda é um mínimo local, o scikit-learn roda `n_init` vezes com inicializações diferentes e fica com a solução de **menor inércia**.
+- Se um cluster fica vazio, a média não está definida. O scikit-learn o reposiciona no ponto mais distante do seu centro atual, o ponto "pior servido", o que reduz $J$.
 
 ---
 
@@ -110,3 +116,20 @@ $$
 que é um **hiperplano** (a mediatriz do segmento entre os dois centros). Com um centro por classe, as fronteiras são lineares. Usando $k$ maior que o número de classes (vários clusters por classe), a fronteira de cada classe vira uma união de regiões de Voronoi, que é linear por partes e pode aproximar formas mais complexas.
 
 ---
+
+## Implementação (`k_means.py`)
+
+| Método | O que faz |
+| --- | --- |
+| `fit(X, y)` | roda o `KMeans`; para cada grupo $j$, guarda em `cluster_to_class_[j]` a classe mais frequente entre os membros (grupo vazio recebe a primeira classe) |
+| `predict(X)` | `KMeans.predict` dá o centro mais próximo; devolve a classe desse grupo |
+
+`KMeansClassifier` segue a interface do scikit-learn (`BaseEstimator`, `ClassifierMixin`), então entra no `Pipeline` com o `StandardScaler` e no `GridSearchCV`, que escolhe `n_clusters` entre 6, 8, 10, 15, 20, 30 e 40.
+
+## Referências
+
+1. LLOYD, S. Least squares quantization in PCM. *IEEE Transactions on Information Theory*, v. 28, n. 2, p. 129–137, 1982.
+2. ARTHUR, D.; VASSILVITSKII, S. k-means++: the advantages of careful seeding. In: *Proceedings of the 18th ACM-SIAM Symposium on Discrete Algorithms (SODA)*, p. 1027–1035, 2007.
+3. PEDREGOSA, F. et al. Scikit-learn: machine learning in Python. *Journal of Machine Learning Research*, v. 12, p. 2825–2830, 2011.
+4. HASTIE, T.; TIBSHIRANI, R.; FRIEDMAN, J. *The Elements of Statistical Learning*. 2. ed. Springer, 2009. Seção 14.3.6 (k-means).
+

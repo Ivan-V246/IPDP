@@ -13,7 +13,8 @@ Passo a passo para colocar o sistema para funcionar, do zero até o experimento 
 7. [Classificar ao vivo](#7-classificar-ao-vivo)
 8. [Rodar o experimento E1 × E2](#8-rodar-o-experimento-e1--e2)
 9. [Fundo branco ou retroiluminação](#9-fundo-branco-ou-retroiluminação)
-10. [Problemas comuns](#10-problemas-comuns)
+10. [Fundo de uma cor qualquer (segmentação por cor)](#10-fundo-de-uma-cor-qualquer-segmentação-por-cor)
+11. [Problemas comuns](#11-problemas-comuns)
 
 ---
 
@@ -61,12 +62,8 @@ Resumo (detalhes em [FIRMWARE.md](FIRMWARE.md#2-como-gravar)):
    python -c "from src.server.esp32_client import ESP32; import numpy as np; i=ESP32().raw().img; print('mediana:', np.median(i), '| estourados:', round((i>=250).mean()*100, 1), '%')"
    ```
    Se houver muitos pixels estourados, desligue a exposição automática (`http://IP/set?var=aec&val=0`) e ajuste `http://IP/set?var=aec_value&val=200` até melhorar.
-2. **Capture o fundo na placa** (bandeja vazia): `http://IP/fundo?acao=capturar`.
-3. **Coloque algumas peças e rode o teste de paridade:**
-   ```bash
-   python -m src.server.parity_test
-   ```
-   O esperado é `Fundo na ESP32: sim`, **0 pixels diferentes** em todas as repetições e `Compressão: OK`. Os painéis mostram o quadro e as máscaras: confira se as peças aparecem inteiras, com os furos abertos.
+2. **Capture o fundo na placa** (bandeja vazia): `http://IP/fundo?action=capturar`.
+3. **Coloque algumas peças e confira a segmentação** na janela do `capture_dataset.py` (seção 5): os contornos devem envolver as peças inteiras, sem pegar sombra, e o furo da arruela deve aparecer aberto.
 
 ## 5. Montar o dataset
 
@@ -99,7 +96,7 @@ Variações úteis para o relatório:
 
 ```bash
 python -m src.server.training_pipeline --features hu          # só os momentos de Hu
-python -m src.server.training_pipeline --model svm            # salva o SVM em vez do k-means
+python -m src.server.training_pipeline --features hu shape    # sem área e perímetro (não depende da altura)
 python -m src.server.training_pipeline --train-bits 4         # treina com a degradação da E1 em 4 bits
 ```
 
@@ -133,17 +130,38 @@ O resultado fica em `src/server/results/experiment_<data>.csv` (um pedido por li
 
 ## 9. Fundo branco ou retroiluminação
 
-**Com fundo capturado (recomendado):** nada muda no código. A segmentação usa a diferença entre a foto e o fundo, então a peça se destaca seja ela clara ou escura. Só capture o fundo de novo (`f` ou `/fundo?acao=capturar`) e cuide para o branco não estourar (passo 4.1).
+**Com fundo capturado (recomendado):** nada muda no código. A segmentação usa a diferença entre a foto e o fundo, então a peça se destaca seja ela clara ou escura. Só capture o fundo de novo (`f` ou `/fundo?action=capturar`) e cuide para o branco não estourar (passo 4.1).
 
 **Sem fundo, só com o limiar:** as peças passam a ser mais escuras que o fundo. Mude nos dois lados e regrave a placa:
 
 - `src/edger/inspect_objectos/image_process.h`: `OBJ_CLARO = false`;
 - `src/server/config.py`: `BRIGHT_OBJECT = False`;
-- apague o fundo da placa: `http://IP/fundo?acao=limpar`.
+- apague o fundo da placa: `http://IP/fundo?action=limpar`.
 
 No fundo branco, atenção às **sombras** (a subtração de fundo as junta com a peça) e aos **reflexos** do metal (podem abrir buracos na máscara). Para valer de verdade, capture uma sessão nova nesse fundo e treine de novo.
 
-## 10. Problemas comuns
+## 10. Fundo de uma cor qualquer (segmentação por cor)
+
+Em vez de depender de um fundo preto (ou de uma imagem de fundo), dá para dizer à placa **qual é a cor do fundo**: a peça passa a ser tudo o que está longe dessa cor. Funciona bem com um pano ou EVA de cor viva (verde, azul, magenta), inclusive com peças escuras e claras na mesma cena. Explicação completa em [SEGMENTACAO_POR_COR.md](SEGMENTACAO_POR_COR.md).
+
+1. Grave o firmware com `COLOR_CAPTURE = true` (`image_process.h`, já é o padrão).
+2. Escolha a cor do fundo, de um destes jeitos:
+   - **pela bandeja vazia:** `http://IP/fundo?action=capturar` mede a cor média do fundo; depois `http://IP/cor?mode=color`;
+   - **pela cor conhecida:** `http://IP/cor?r=0&g=160&b=60` ou `http://IP/cor?hex=00A03C` (já liga o modo `color`);
+   - **clicando no fundo** na janela do `capture_dataset.py` ou do `classification_pipeline.py` (E1 ou com `o` ligado).
+3. Confira na janela do `capture_dataset.py`: a linha `segmentacao:` deve mostrar `color` com a cor do pano, e os contornos devem pegar só as peças.
+4. Monte o dataset normalmente. O `capture_dataset.py` grava o modo e a cor em `data/background/session_<sessão>.json`, e o treino segmenta cada sessão do jeito que ela foi capturada.
+
+Teclas novas: **`c`** alterna luminância/cor, **clique** escolhe a cor do fundo. Para voltar ao modo antigo: `http://IP/cor?mode=luma`.
+
+Dicas:
+
+- Use **luz difusa**. Sombras fortes no fundo colorido ficam mais escuras e menos saturadas, e a distância de cor delas cresce. Se aparecerem como peça, suba um pouco o `CLOSE_K`/`OPEN_K`, melhore a luz ou **diminua** `LUMA_W` (nos dois lados).
+- Evite peças **da mesma cor** do fundo (um sensor azul num pano azul some).
+- Fundo cinza, branco ou preto não tem cor: nesse caso a distância vira quase só brilho. Use o modo `luma` ou aumente `LUMA_W`.
+- A E1 em cor manda três planos: cerca de três vezes os bytes da E1 em cinza. A E2 não muda.
+
+## 11. Problemas comuns
 
 | Sintoma | Causa provável | Solução |
 | --- | --- | --- |
@@ -153,8 +171,7 @@ No fundo branco, atenção às **sombras** (a subtração de fundo as junta com 
 | A IDE não abre o sketch | Pasta com nome diferente do `.ino` | A pasta precisa se chamar `inspect_objectos` |
 | `Falha ao alocar buffers` | Resolução ou ROI grandes demais | Use `FRAMESIZE_QVGA` ou uma ROI menor |
 | `A rota /e2 não devolveu um pacote GI` | Firmware antigo na placa | Grave o `inspect_objectos` atual, com `rle_huff.h/.cpp` na pasta |
-| Paridade com pixels diferentes | Constantes diferentes entre placa e `config.py` | O teste diz quais; iguale `GAUSS_K`, `OPEN_K`, `CLOSE_K` e `OBJ_CLARO`/`BRIGHT_OBJECT` |
-| `Fundo na ESP32: não` | Fundo não capturado ou placa reiniciada | `http://IP/fundo?acao=capturar` com a bandeja vazia |
+| `Fundo na ESP32: não` | Fundo não capturado ou placa reiniciada | `http://IP/fundo?action=capturar` com a bandeja vazia |
 | Nenhuma peça detectada | Sem fundo, peças na borda ou área menor que `MIN_AREA` | Capture o fundo, centralize as peças, revise `MIN_AREA` |
 | Muitas peças falsas | Fundo capturado com algo na bandeja, ou a luz mudou | Capture o fundo de novo |
 | Furos somem (Euler errado) | Fechamento grande ou câmera longe | Diminua `CLOSE_K` (nos dois lados) ou aproxime a câmera |
@@ -162,3 +179,7 @@ No fundo branco, atenção às **sombras** (a subtração de fundo as junta com 
 | Treino avisa "divisão por foto" | Menos de 2 peças físicas em alguma classe | Fotografe mais peças diferentes dessa classe |
 | E1 com 8 bits lenta no servidor | Descompressão em Python de uma imagem com muitas corridas | Esperado; aparece em `t_decompress_ms` |
 | `decod.py` reclama de `PIL` | Pillow não instalado | `pip install pillow` |
+| `/cor` responde `modo color indisponivel` | Firmware com `COLOR_CAPTURE = false` | Mude para `true` e regrave |
+| No modo cor, sombras viram peça | Luz direcional e `LUMA_W` alto | Luz difusa; diminua `LUMA_W` nos dois lados |
+| No modo cor, uma peça some | Peça com a cor parecida com a do fundo | Troque o pano por uma cor que nenhuma peça tenha |
+| `Clique ignorado: a imagem mostrada não é colorida` | Tela mostrando a máscara (E2) ou imagem em cinza | Use a E1 em modo cor ou ligue `o` |

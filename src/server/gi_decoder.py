@@ -104,14 +104,12 @@ def reconstruct(indices: np.ndarray, bits: int) -> np.ndarray:
     
     return ((indices.astype(np.uint16) << shift) + half).astype(np.uint8)
 
-
 def decode_image(data: bytes) -> np.ndarray:
     """Pacote GI de uma imagem em cinza (E1) -> imagem reconstruída."""
     
     bits, indices = decode(data)
     
     return reconstruct(indices, bits)
-
 
 def decode_mask(data: bytes) -> np.ndarray:
     """Pacote GI de uma máscara 0/1 (E2, codificada com bits = 8) -> máscara 0/255."""
@@ -122,12 +120,10 @@ def decode_mask(data: bytes) -> np.ndarray:
     
     return (indices > 0).astype(np.uint8) * 255
 
-
 def quantize(img: np.ndarray, bits: int) -> np.ndarray:
     """O que a E1 entrega ao servidor depois de comprimir com 'bits' e descomprimir."""
     
     return reconstruct(img.astype(np.uint8) >> (8 - bits), bits)
-
 
 # Tamanho exato do pacote (sem montar o bitstream)
 def _runs(img: np.ndarray, bits: int):
@@ -147,7 +143,6 @@ def _runs(img: np.ndarray, bits: int):
     split[last] = lengths - (reps - 1) * MAX_RUN
     
     return split, values
-
 
 def _huffman_bits(freqs):
     """(nº de símbolos, total de bits) de um código de Huffman ótimo para as frequências."""
@@ -176,3 +171,40 @@ def compressed_size(img: np.ndarray, bits: int) -> int:
     k_val, bits_val = _huffman_bits(np.bincount(values, minlength=256).tolist())
     
     return HEADER.size + (2 + 2 * k_len) + (2 + 2 * k_val) + (bits_len + bits_val + 7) // 8
+
+
+# E1 em cor: "GC" com um pacote GI por canal (R, G, B)
+#   "GC" | nº de planos (1 byte) | reservado (1 byte)
+#   para cada plano: tamanho (u32 little-endian) + pacote GI
+#   rodapé: tempo de compressão na placa em µs (u32)
+
+COLOR_MAGIC = b"GC"
+
+def decode_color(data: bytes):
+    """Contêiner "GC" da E1 em cor -> (bits, imagem BGR reconstruída, tempo de compressão na placa em µs)."""
+
+    if len(data) < 8 or data[:2] != COLOR_MAGIC:
+        raise ValueError("não é um contêiner GC (E1 em cor)")
+
+    n_planes = data[2]
+    pos = 4
+    planes, bits = [], 8
+
+    for _ in range(n_planes):
+        (size,) = struct.unpack_from("<I", data, pos)
+        pos += 4
+        bits, indices = decode(data[pos:pos + size])
+        planes.append(reconstruct(indices, bits))
+        pos += size
+
+    (edge_us,) = struct.unpack_from("<I", data, pos)
+    r, g, b = planes
+
+    return bits, np.dstack([b, g, r]), edge_us
+
+def color_compressed_size(img: np.ndarray, bits: int) -> int:
+    """Bytes do contêiner GC que a ESP32 geraria para uma imagem BGR (prefixo + 3 x (tamanho + pacote) + rodapé)."""
+
+    planes = [img[..., 2], img[..., 1], img[..., 0]]  # a placa envia R, G, B nessa ordem
+
+    return 4 + sum(4 + compressed_size(p, bits) for p in planes) + 4

@@ -1,4 +1,4 @@
-// arquivo com credenciais 
+// arquivo com credenciais
 #pragma once
-#define WIFI_SSID "Presente de Deus" 
-#define WIFI_PASS "mateus2022"
+#define WIFI_SSID "Mengo"
+#define WIFI_PASS "racaamorpaixao"
